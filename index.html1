@@ -1,0 +1,942 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>Neralla's Kitchen — Menu</title>
+<link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,600;0,700;1,600&family=DM+Sans:wght@300;400;500&display=swap" rel="stylesheet"/>
+
+<script type="module">
+import { initializeApp }   from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+import { getDatabase, ref, push, remove, onValue, update }
+                           from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyCojJEri3R9xDfvwiOYCv3yZZUJ590LlJA",
+  authDomain: "menu-master-329e1.firebaseapp.com",
+  databaseURL: "https://menu-master-329e1-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId: "menu-master-329e1",
+  storageBucket: "menu-master-329e1.firebasestorage.app",
+  messagingSenderId: "791024115892",
+  appId: "1:791024115892:web:b630063d6da8a1745e37e1"
+};
+
+const NOT_CONFIGURED = firebaseConfig.apiKey === "YOUR_API_KEY";
+
+const OWNER_PW = 'admin123';
+let isOwner = false;
+let menu    = {};
+let orders  = {};
+let pendingKey  = null;
+let modalQty    = 1;
+let editingKey  = null;
+let tableNumber = null;
+let cart        = {};   // { menuKey: qty }
+let db, menuRef, ordersRef;
+
+// Updated categories — Veg first, then Non-Veg
+const VEG_CATS    = ['Veg Burgers','Veg Side Kicks','Neralla's Treats','Garlic Bread','Desserts','Milkshake','Thick Shake'];
+const NONVEG_CATS = ['Non-Veg Burgers','Non-Veg Side Kicks','Wraps','Sandwich','Chicken Bucket'];
+const ALL_CATS    = [...VEG_CATS, ...NONVEG_CATS];
+
+const DEFAULT_ITEMS = [
+  {name:'Classic Veg Burger',      price:120, type:'veg',    category:'Veg Burgers'},
+  {name:'Crispy Paneer Burger',     price:150, type:'veg',    category:'Veg Burgers'},
+  {name:'Spicy Aloo Tikki Burger',  price:110, type:'veg',    category:'Veg Burgers'},
+  {name:'Mushroom Melt Burger',     price:140, type:'veg',    category:'Veg Burgers'},
+  {name:'Cheesy Veg Crunch',        price:130, type:'veg',    category:'Veg Side Kicks'},
+  {name:'Veg Peri Peri Bites',      price:100, type:'veg',    category:'Veg Side Kicks'},
+  {name:'Onion Rings',              price:90,  type:'veg',    category:'Veg Side Kicks'},
+  {name:'Masala Corn Cups',         price:80,  type:'veg',    category:'Neralla's Treats'},
+  {name:'Cheesy Nachos',            price:110, type:'veg',    category:'Neralla's Treats'},
+  {name:'Loaded Fries',             price:130, type:'veg',    category:'Neralla's Treats'},
+  {name:'Classic Garlic Bread',     price:90,  type:'veg',    category:'Garlic Bread'},
+  {name:'Cheesy Garlic Bread',      price:110, type:'veg',    category:'Garlic Bread'},
+  {name:'Stuffed Garlic Bread',     price:130, type:'veg',    category:'Garlic Bread'},
+  {name:'Chocolate Lava Brownie',   price:120, type:'veg',    category:'Desserts'},
+  {name:'Oreo Bliss Bowl',          price:110, type:'veg',    category:'Desserts'},
+  {name:'Vanilla Sundae',           price:90,  type:'veg',    category:'Desserts'},
+  {name:'Vanilla Milkshake',        price:120, type:'veg',    category:'Milkshake'},
+  {name:'Strawberry Milkshake',     price:130, type:'veg',    category:'Milkshake'},
+  {name:'Chocolate Milkshake',      price:130, type:'veg',    category:'Milkshake'},
+  {name:'Kitkat Thick Shake',       price:160, type:'veg',    category:'Thick Shake'},
+  {name:'Oreo Thick Shake',         price:160, type:'veg',    category:'Thick Shake'},
+  {name:'Nutella Thick Shake',      price:170, type:'veg',    category:'Thick Shake'},
+  {name:'Crispy Chicken Burger',    price:160, type:'nonveg', category:'Non-Veg Burgers'},
+  {name:'Smoky BBQ Chicken Burger', price:180, type:'nonveg', category:'Non-Veg Burgers'},
+  {name:'Spicy Chicken Crunch Burger',price:170,type:'nonveg',category:'Non-Veg Burgers'},
+  {name:'Chicken Side Kicks',       price:130, type:'nonveg', category:'Non-Veg Side Kicks'},
+  {name:'Peri Peri Chicken Bites',  price:140, type:'nonveg', category:'Non-Veg Side Kicks'},
+  {name:'Chicken Wrap',             price:150, type:'nonveg', category:'Wraps'},
+  {name:'BBQ Chicken Wrap',         price:160, type:'nonveg', category:'Wraps'},
+  {name:'Veg Wrap',                 price:130, type:'veg',    category:'Wraps'},
+  {name:'Club Sandwich',            price:150, type:'nonveg', category:'Sandwich'},
+  {name:'Veg Grilled Sandwich',     price:120, type:'veg',    category:'Sandwich'},
+  {name:'Chicken Bucket (4 pcs)',   price:280, type:'nonveg', category:'Chicken Bucket'},
+  {name:'Chicken Bucket (8 pcs)',   price:520, type:'nonveg', category:'Chicken Bucket'},
+];
+
+if (NOT_CONFIGURED) {
+  document.getElementById('setup-banner').style.display = 'block';
+  menu = {};
+  DEFAULT_ITEMS.forEach((item, i) => { menu['default_' + i] = item; });
+  renderMenu(); updateStats();
+} else {
+  document.getElementById('setup-banner').style.display = 'none';
+  const app = initializeApp(firebaseConfig);
+  db        = getDatabase(app);
+  menuRef   = ref(db, 'menu');
+  ordersRef = ref(db, 'orders');
+
+  onValue(menuRef, (snap) => {
+    const data = snap.val();
+    if (!data) {
+      DEFAULT_ITEMS.forEach(item => push(menuRef, item));
+      return;
+    }
+    menu = data;
+    renderMenu();
+    updateStats();
+  });
+
+  onValue(ordersRef, (snap) => {
+    orders = snap.val() || {};
+    updateBadge();
+    updateStats();
+    if (isOwner && document.getElementById('orders-section').classList.contains('active')) {
+      renderOrders();
+    }
+  });
+}
+
+window.handleOwnerBtn = () => isOwner ? logoutOwner() : openLoginModal();
+
+window.openLoginModal = () => {
+  document.getElementById('pw-input').value = '';
+  document.getElementById('pw-error').style.display = 'none';
+  document.getElementById('login-modal').classList.add('open');
+  setTimeout(() => document.getElementById('pw-input').focus(), 100);
+};
+window.closeLoginModal = () => document.getElementById('login-modal').classList.remove('open');
+
+window.tryLogin = () => {
+  if (document.getElementById('pw-input').value === OWNER_PW) {
+    isOwner = true;
+    closeLoginModal();
+    applyOwnerMode();
+    if (document.getElementById('orders-section').classList.contains('active')) renderOrdersView();
+  } else {
+    document.getElementById('pw-error').style.display = 'block';
+    document.getElementById('pw-input').value = '';
+    document.getElementById('pw-input').focus();
+  }
+};
+document.getElementById('pw-input').addEventListener('keydown', e => { if (e.key === 'Enter') tryLogin(); });
+
+function logoutOwner() {
+  if (!confirm('Logout from owner mode?')) return;
+  isOwner = false;
+  applyOwnerMode();
+  renderOrdersView();
+}
+
+function applyOwnerMode() {
+  const btn = document.getElementById('owner-btn');
+  btn.classList.toggle('logged-in', isOwner);
+  document.getElementById('owner-dot-wrap').innerHTML = isOwner ? '<div class="owner-dot"></div>' : '';
+  document.getElementById('owner-btn-text').textContent = isOwner ? 'Owner ✕ Logout' : 'Owner Login';
+  document.getElementById('add-form').style.display = isOwner ? 'block' : 'none';
+  renderMenu();
+}
+
+window.switchTab = (tab) => {
+  document.querySelectorAll('.header-tab').forEach((t,i) =>
+    t.classList.toggle('active', ['menu','orders'][i] === tab));
+  document.getElementById('menu-section').classList.toggle('active',   tab === 'menu');
+  document.getElementById('orders-section').classList.toggle('active', tab === 'orders');
+  if (tab === 'orders') renderOrdersView();
+};
+
+function renderOrdersView() {
+  document.getElementById('orders-locked').style.display  = isOwner ? 'none'  : 'block';
+  document.getElementById('orders-content').style.display = isOwner ? 'block' : 'none';
+  if (isOwner) renderOrders();
+}
+
+window.openAddForm = () => {
+  document.getElementById('add-trigger').style.display    = 'none';
+  document.getElementById('add-form-card').style.display  = 'block';
+  document.getElementById('add-form-error').style.display = 'none';
+  ['n-name','n-price'].forEach(id => document.getElementById(id).value = '');
+  document.getElementById('n-type').value = 'veg';
+  document.getElementById('n-cat').value  = 'Veg Burgers';
+  setTimeout(() => document.getElementById('n-name').focus(), 50);
+};
+window.closeAddForm = () => {
+  document.getElementById('add-trigger').style.display   = 'block';
+  document.getElementById('add-form-card').style.display = 'none';
+};
+window.addItem = async () => {
+  if (!isOwner) return;
+  const name     = document.getElementById('n-name').value.trim();
+  const price    = parseInt(document.getElementById('n-price').value);
+  const type     = document.getElementById('n-type').value;
+  const category = document.getElementById('n-cat').value;
+  const errEl    = document.getElementById('add-form-error');
+  if (!name)          { errEl.textContent = '⚠️ Please enter an item name.';   errEl.style.display = 'block'; return; }
+  if (!price||price<1){ errEl.textContent = '⚠️ Please enter a valid price.';  errEl.style.display = 'block'; return; }
+  errEl.style.display = 'none';
+  if (NOT_CONFIGURED) {
+    const key = 'local_' + Date.now();
+    menu[key] = {name, price, type, category};
+    renderMenu(); updateStats();
+  } else {
+    await push(menuRef, {name, price, type, category});
+  }
+  closeAddForm();
+  showToast('✓ Item added — all customers can see it now!');
+};
+
+window.toggleEdit = (key) => {
+  if (!isOwner) return;
+  if (editingKey && editingKey !== key) {
+    const prev = document.getElementById('edit-' + editingKey);
+    if (prev) prev.style.display = 'none';
+  }
+  const el = document.getElementById('edit-' + key);
+  if (!el) return;
+  const isOpen = el.style.display === 'flex';
+  el.style.display = isOpen ? 'none' : 'flex';
+  editingKey = isOpen ? null : key;
+};
+window.saveEdit = async (key) => {
+  if (!isOwner) return;
+  const name     = document.getElementById('en-' + key).value.trim();
+  const price    = parseInt(document.getElementById('ep-' + key).value);
+  const type     = document.getElementById('et-' + key).value;
+  const category = document.getElementById('ec-' + key).value;
+  if (!name||!price) { alert('Fill all fields'); return; }
+  if (NOT_CONFIGURED) {
+    menu[key] = {name, price, type, category};
+    renderMenu();
+  } else {
+    await update(ref(db, 'menu/' + key), {name, price, type, category});
+  }
+  showToast('✓ Item updated');
+};
+
+window.deleteItem = async (key) => {
+  if (!isOwner) return;
+  const item = menu[key];
+  if (!confirm('Delete "' + item.name + '"?')) return;
+  if (NOT_CONFIGURED) {
+    delete menu[key];
+    renderMenu(); updateStats();
+  } else {
+    await remove(ref(db, 'menu/' + key));
+  }
+  showToast('Deleted "' + item.name + '"');
+};
+
+window.openOrderModal = (key) => {
+  const item = menu[key];
+  if (!item) return;
+  if (!tableNumber) {
+    // Ask for table number first, then open cart
+    pendingKey = key;
+    document.getElementById('table-input').value = '';
+    document.getElementById('table-error').style.display = 'none';
+    document.getElementById('table-modal').classList.add('open');
+    setTimeout(() => document.getElementById('table-input').focus(), 100);
+  } else {
+    openCartModal(key);
+  }
+};
+window.closeOrderModal = () => {
+  document.getElementById('order-modal').classList.remove('open');
+  pendingKey = null;
+};
+
+// ── TABLE NUMBER MODAL ──
+window.closeTableModal = () => {
+  document.getElementById('table-modal').classList.remove('open');
+  pendingKey = null;
+};
+window.confirmTable = () => {
+  const val = document.getElementById('table-input').value.trim();
+  if (!val) {
+    document.getElementById('table-error').style.display = 'block';
+    document.getElementById('table-input').focus();
+    return;
+  }
+  tableNumber = val;
+  document.getElementById('table-modal').classList.remove('open');
+  if (pendingKey) openCartModal(pendingKey);
+};
+document.getElementById('table-input').addEventListener('keydown', e => { if (e.key === 'Enter') confirmTable(); });
+
+// ── CART MODAL ──
+function openCartModal(key) {
+  pendingKey = key;
+  if (!cart[key]) cart[key] = 1;
+  renderCartModal();
+  document.getElementById('cart-modal').classList.add('open');
+}
+window.closeCartModal = () => {
+  document.getElementById('cart-modal').classList.remove('open');
+  pendingKey = null;
+};
+function renderCartModal() {
+  // Current item section
+  const item = menu[pendingKey];
+  document.getElementById('cart-item-name').textContent  = item ? item.name : '';
+  document.getElementById('cart-item-price').textContent = item ? '₹' + item.price + ' per plate' : '';
+  document.getElementById('cart-qty-display').textContent = cart[pendingKey] || 1;
+  updateCartItemTotal();
+
+  // Cart summary
+  renderCartSummary();
+}
+function updateCartItemTotal() {
+  const item = menu[pendingKey];
+  if (!item) return;
+  const qty = cart[pendingKey] || 1;
+  document.getElementById('cart-item-total').textContent = 'Subtotal: ₹' + (item.price * qty);
+}
+window.changeCartQty = (d) => {
+  if (!pendingKey) return;
+  cart[pendingKey] = Math.max(1, Math.min(99, (cart[pendingKey] || 1) + d));
+  document.getElementById('cart-qty-display').textContent = cart[pendingKey];
+  updateCartItemTotal();
+  renderCartSummary();
+};
+window.addToCart = () => {
+  // item already in cart with chosen qty — just refresh summary
+  renderCartSummary();
+  showToast('✓ Added to cart!');
+};
+window.removeCartItem = (key) => {
+  delete cart[key];
+  if (pendingKey === key) pendingKey = null;
+  renderCartSummary();
+  if (!Object.keys(cart).length) {
+    // cart empty — close modal
+    document.getElementById('cart-modal').classList.remove('open');
+    showToast('Cart is empty');
+  }
+};
+function renderCartSummary() {
+  const keys = Object.keys(cart);
+  const container = document.getElementById('cart-summary');
+  if (!keys.length) { container.innerHTML = '<div style="color:var(--muted);font-size:13px;text-align:center;padding:8px;">No items in cart yet.</div>'; return; }
+  let total = 0;
+  let html = '';
+  keys.forEach(k => {
+    const it = menu[k];
+    if (!it) return;
+    const line = it.price * cart[k];
+    total += line;
+    const isActive = k === pendingKey;
+    html += `<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--border);${isActive?'background:var(--accent-light);border-radius:6px;padding:7px 8px;':''}">
+      <div class="type-dot dot-${it.type}" style="flex-shrink:0;"></div>
+      <div style="flex:1;font-size:13px;font-weight:500;">${h(it.name)}</div>
+      <div style="font-size:12px;color:var(--muted);">×${cart[k]}</div>
+      <div style="font-family:'Playfair Display',serif;font-size:14px;color:var(--accent);min-width:52px;text-align:right;">₹${line}</div>
+      <button onclick="removeCartItem('${k}')" style="background:none;border:none;color:var(--danger);cursor:pointer;font-size:16px;padding:0 2px;" title="Remove">✕</button>
+    </div>`;
+  });
+  html += `<div style="display:flex;justify-content:space-between;align-items:center;padding-top:10px;margin-top:4px;">
+    <div style="font-size:13px;color:var(--muted);">Table <strong style="color:var(--accent);">#${h(tableNumber)}</strong> &nbsp;·&nbsp; ${keys.length} item${keys.length>1?'s':''}</div>
+    <div style="font-family:'Playfair Display',serif;font-size:18px;color:var(--accent);font-weight:700;">₹${total}</div>
+  </div>`;
+  container.innerHTML = html;
+  document.getElementById('cart-place-btn').textContent = '🛒 Place Order (₹' + total + ')';
+}
+window.placeCartOrder = async () => {
+  const keys = Object.keys(cart);
+  if (!keys.length) { showToast('Cart is empty!'); return; }
+  const time = new Date().toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
+  let placed = 0;
+  for (const k of keys) {
+    const it = menu[k];
+    if (!it) continue;
+    const entry = {
+      item: it.name, qty: cart[k], price: it.price,
+      total: it.price * cart[k],
+      table: tableNumber,
+      time, done: false
+    };
+    if (NOT_CONFIGURED) {
+      orders['local_' + Date.now() + '_' + placed] = entry;
+    } else {
+      await push(ordersRef, entry);
+    }
+    placed++;
+  }
+  if (NOT_CONFIGURED) { updateBadge(); updateStats(); if (isOwner) renderOrders(); }
+  cart = {};
+  pendingKey = null;
+  document.getElementById('cart-modal').classList.remove('open');
+  showToast('✓ Order placed for Table #' + tableNumber + '!');
+};
+window.markDone = async (key) => {
+  if (NOT_CONFIGURED) { if(orders[key]) orders[key].done = true; updateBadge(); renderOrders(); }
+  else await update(ref(db, 'orders/' + key), {done: true});
+};
+window.clearDone = async () => {
+  const done = Object.keys(orders).filter(k => orders[k].done);
+  if (!done.length) return;
+  if (NOT_CONFIGURED) { done.forEach(k => delete orders[k]); renderOrders(); }
+  else {
+    const upd = {}; done.forEach(k => upd['orders/' + k] = null);
+    await update(ref(db), upd);
+  }
+};
+
+function renderMenu() {
+  // Split into veg section and non-veg section
+  let html = '';
+
+  // ── VEG SECTION ──
+  const vegCatsWithItems = VEG_CATS.filter(cat =>
+    Object.values(menu).some(v => v.category === cat)
+  );
+  if (vegCatsWithItems.length) {
+    html += `<div class="section-divider veg-divider">
+      <div class="divider-dot dot-veg"></div>
+      <span>Vegetarian</span>
+      <div class="divider-dot dot-veg"></div>
+    </div>`;
+    vegCatsWithItems.forEach(cat => {
+      const items = Object.entries(menu).filter(([,v]) => v.category === cat);
+      if (!items.length) return;
+      html += buildCategoryBlock(cat, items);
+    });
+  }
+
+  // ── NON-VEG SECTION ──
+  const nvCatsWithItems = NONVEG_CATS.filter(cat =>
+    Object.values(menu).some(v => v.category === cat)
+  );
+  // also handle non-veg items under Wraps/Sandwich that may be tagged nonveg
+  if (nvCatsWithItems.length) {
+    html += `<div class="section-divider nonveg-divider">
+      <div class="divider-dot dot-nonveg"></div>
+      <span>Non-Vegetarian</span>
+      <div class="divider-dot dot-nonveg"></div>
+    </div>`;
+    nvCatsWithItems.forEach(cat => {
+      const items = Object.entries(menu).filter(([,v]) => v.category === cat);
+      if (!items.length) return;
+      html += buildCategoryBlock(cat, items);
+    });
+  }
+
+  if (!Object.keys(menu).length)
+    html = `<div class="empty"><div class="empty-icon">🍔</div>No items yet. Login as Owner and add some!</div>`;
+
+  document.getElementById('menu-list').innerHTML = html;
+}
+
+function buildCategoryBlock(cat, items) {
+  let html = `<div class="category-block"><div class="category-label">${cat}</div>`;
+  items.forEach(([key, item]) => {
+    html += `
+    <div class="menu-item">
+      <div class="type-dot dot-${item.type}"></div>
+      <div class="item-name">${h(item.name)}</div>
+      <div class="item-price">₹${item.price}</div>
+      <div class="item-btns">
+        <button class="btn btn-sm btn-success" onclick="openOrderModal('${key}')">+ Order</button>
+        ${isOwner ? `
+        <button class="btn btn-sm" onclick="toggleEdit('${key}')">Edit</button>
+        <button class="btn btn-sm btn-danger" onclick="deleteItem('${key}')">Delete</button>` : ''}
+      </div>
+    </div>
+    ${isOwner ? `
+    <div class="edit-row" id="edit-${key}" style="display:none;">
+      <input id="en-${key}" value="${h(item.name)}" placeholder="Name"/>
+      <input id="ep-${key}" value="${item.price}" type="number" placeholder="Price" style="max-width:100px;"/>
+      <select id="et-${key}">
+        <option value="veg"    ${item.type==='veg'    ?'selected':''}>🟢 Veg</option>
+        <option value="nonveg" ${item.type==='nonveg' ?'selected':''}>🔴 Non-Veg</option>
+      </select>
+      <select id="ec-${key}">
+        <optgroup label="── Veg Categories ──">
+          ${VEG_CATS.map(c=>`<option ${c===item.category?'selected':''}>${c}</option>`).join('')}
+        </optgroup>
+        <optgroup label="── Non-Veg Categories ──">
+          ${NONVEG_CATS.map(c=>`<option ${c===item.category?'selected':''}>${c}</option>`).join('')}
+        </optgroup>
+      </select>
+      <button class="btn btn-sm btn-accent" onclick="saveEdit('${key}')">Save</button>
+      <button class="btn btn-sm" onclick="toggleEdit('${key}')">Cancel</button>
+    </div>` : ''}`;
+  });
+  html += '</div>';
+  return html;
+}
+
+function renderOrders() {
+  const entries = Object.entries(orders);
+  const newO  = entries.filter(([,o]) => !o.done);
+  const doneO = entries.filter(([,o]) =>  o.done);
+  let html = '';
+  if (!entries.length) {
+    html = `<div class="empty"><div class="empty-icon">📋</div>No orders yet.<br>Customers can place orders from the Menu tab!</div>`;
+  } else {
+    if (newO.length) {
+      html += `<div class="section-label">New Orders (${newO.length})</div><div class="orders-grid">`;
+      newO.forEach(([key, o]) => {
+        html += `<div class="order-card">
+          <div class="order-top">
+            <div><div class="order-name">${h(o.item)}</div><div class="order-time">${o.time}</div></div>
+            <span class="status-pill pill-new">NEW</span>
+          </div>
+          <div class="order-details">Qty: ${o.qty} plate${o.qty>1?'s':''} &nbsp;·&nbsp; ₹${o.price} each${o.table ? ' &nbsp;·&nbsp; Table <strong>#'+h(o.table)+'</strong>' : ''}</div>
+          <div class="order-footer">
+            <div class="order-total">₹${o.total}</div>
+            <button class="btn btn-sm btn-success" onclick="markDone('${key}')">✓ Done</button>
+          </div>
+        </div>`;
+      });
+      html += '</div>';
+    }
+    if (doneO.length) {
+      html += `<div class="section-label" style="margin-top:1.5rem;">Completed (${doneO.length})</div><div class="orders-grid">`;
+      doneO.forEach(([, o]) => {
+        html += `<div class="order-card done">
+          <div class="order-top">
+            <div><div class="order-name">${h(o.item)}</div><div class="order-time">${o.time}</div></div>
+            <span class="status-pill pill-done">DONE</span>
+          </div>
+          <div class="order-details">Qty: ${o.qty} · ₹${o.price} each</div>
+          <div class="order-footer"><div class="order-total">₹${o.total}</div></div>
+        </div>`;
+      });
+      html += '</div>';
+    }
+  }
+  document.getElementById('orders-list').innerHTML = html;
+}
+
+function updateStats() {
+  const mv = Object.values(menu);
+  document.getElementById('s-total').textContent  = mv.length;
+  document.getElementById('s-veg').textContent    = mv.filter(i=>i.type==='veg').length;
+  document.getElementById('s-nonveg').textContent = mv.filter(i=>i.type==='nonveg').length;
+  document.getElementById('s-orders').textContent = Object.keys(orders).length;
+}
+function updateBadge() {
+  const n = Object.values(orders).filter(o=>!o.done).length;
+  const b = document.getElementById('order-badge');
+  b.style.display = n ? 'flex' : 'none'; b.textContent = n;
+}
+function showToast(msg) {
+  const t = document.getElementById('live-toast');
+  t.textContent = msg; t.classList.add('show');
+  clearTimeout(t._t);
+  t._t = setTimeout(() => t.classList.remove('show'), 2800);
+}
+function h(s) {
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+document.getElementById('login-modal').addEventListener('click', e => { if(e.target===e.currentTarget) closeLoginModal(); });
+document.getElementById('table-modal').addEventListener('click',  e => { if(e.target===e.currentTarget) closeTableModal(); });
+document.getElementById('cart-modal').addEventListener('click',   e => { if(e.target===e.currentTarget) closeCartModal(); });
+</script>
+
+<style>
+:root {
+  --bg:#fdf6e3;
+  --surface:#ffffff;
+  --surface2:#fef9ed;
+  --border:rgba(180,130,0,0.15);
+  --border-strong:rgba(180,130,0,0.3);
+  --accent:#b8860b;
+  --accent2:#9a6f0a;
+  --accent-light:#fff3cd;
+  --text:#1a1200;
+  --muted:#7a6a30;
+  --veg:#2e7d52;
+  --nonveg:#c0392b;
+  --danger:#c0392b;
+  --success:#2e7d52;
+  --radius:12px;
+}
+*{box-sizing:border-box;margin:0;padding:0;}
+body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min-height:100vh;}
+
+/* ── HEADER ── */
+header{
+  background:var(--accent);
+  border-bottom:3px solid var(--accent2);
+  padding:0 2rem;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  height:68px;
+  position:sticky;
+  top:0;
+  z-index:100;
+  box-shadow:0 2px 12px rgba(0,0,0,0.12);
+}
+.logo{
+  font-family:'Playfair Display',serif;
+  font-size:22px;
+  color:#fff;
+  letter-spacing:0.5px;
+  display:flex;
+  flex-direction:column;
+  line-height:1.1;
+}
+.logo .the{font-size:11px;letter-spacing:4px;text-transform:uppercase;opacity:0.85;font-style:italic;}
+.logo .name{font-size:24px;font-weight:700;}
+.header-right{display:flex;align-items:center;gap:10px;}
+.header-tabs{display:flex;gap:4px;}
+.header-tab{
+  padding:7px 20px;
+  border-radius:8px;
+  border:none;
+  background:rgba(255,255,255,0.15);
+  color:rgba(255,255,255,0.8);
+  font-family:'DM Sans',sans-serif;
+  font-size:14px;
+  cursor:pointer;
+  transition:all 0.2s;
+  position:relative;
+}
+.header-tab.active{background:rgba(255,255,255,0.95);color:var(--accent2);font-weight:500;}
+.header-tab:hover:not(.active){background:rgba(255,255,255,0.25);color:#fff;}
+.badge{position:absolute;top:4px;right:6px;background:#c0392b;color:#fff;font-size:9px;font-weight:700;width:16px;height:16px;border-radius:50%;display:flex;align-items:center;justify-content:center;}
+.owner-btn{
+  height:34px;padding:0 14px;border-radius:8px;
+  border:1px solid rgba(255,255,255,0.4);
+  background:rgba(255,255,255,0.15);
+  color:rgba(255,255,255,0.9);
+  font-family:'DM Sans',sans-serif;font-size:13px;cursor:pointer;transition:all 0.2s;
+  display:flex;align-items:center;gap:6px;
+}
+.owner-btn:hover{background:rgba(255,255,255,0.3);}
+.owner-btn.logged-in{background:rgba(255,255,255,0.9);color:var(--accent2);}
+.owner-dot{width:7px;height:7px;border-radius:50%;background:#fff;}
+
+/* ── LAYOUT ── */
+.container{max-width:900px;margin:0 auto;padding:2rem 1.5rem;}
+.section{display:none;}.section.active{display:block;}
+
+/* ── STATS ── */
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:2rem;}
+.stat{
+  background:var(--surface);
+  border:1px solid var(--border-strong);
+  border-radius:var(--radius);
+  padding:1.2rem;text-align:center;
+  box-shadow:0 1px 4px rgba(180,130,0,0.08);
+}
+.stat-val{font-family:'Playfair Display',serif;font-size:28px;color:var(--accent);line-height:1;}
+.stat-label{font-size:12px;color:var(--muted);margin-top:6px;text-transform:uppercase;letter-spacing:1px;}
+
+/* ── BUTTONS ── */
+.btn{height:40px;padding:0 18px;border-radius:8px;border:1px solid var(--border-strong);background:var(--surface);color:var(--text);font-family:'DM Sans',sans-serif;font-size:14px;cursor:pointer;transition:all 0.2s;white-space:nowrap;}
+.btn:hover{background:var(--accent-light);}
+.btn:active{transform:scale(0.97);}
+.btn-accent{background:var(--accent);color:#fff;border-color:var(--accent);font-weight:500;}
+.btn-accent:hover{background:var(--accent2);border-color:var(--accent2);}
+.btn-sm{height:32px;padding:0 12px;font-size:13px;}
+.btn-danger{color:var(--danger);border-color:rgba(192,57,43,0.3);}
+.btn-danger:hover{background:rgba(192,57,43,0.08);}
+.btn-success{color:var(--success);border-color:rgba(46,125,82,0.3);}
+.btn-success:hover{background:rgba(46,125,82,0.08);}
+
+/* ── VEG / NON-VEG DIVIDERS ── */
+.section-divider{
+  display:flex;align-items:center;gap:12px;
+  margin:2rem 0 1rem;
+  font-family:'Playfair Display',serif;
+  font-size:15px;font-weight:600;letter-spacing:1px;
+}
+.veg-divider{color:var(--veg);}
+.nonveg-divider{color:var(--nonveg);}
+.divider-dot{width:8px;height:8px;border-radius:50%;flex-shrink:0;}
+.section-divider::before,.section-divider::after{content:'';flex:1;height:1px;}
+.veg-divider::before,.veg-divider::after{background:rgba(46,125,82,0.25);}
+.nonveg-divider::before,.nonveg-divider::after{background:rgba(192,57,43,0.25);}
+
+/* ── CATEGORY BLOCK ── */
+.category-block{
+  margin-bottom:1.8rem;
+  background:var(--surface);
+  border:1px solid var(--border);
+  border-radius:var(--radius);
+  padding:0 1.2rem;
+  box-shadow:0 1px 4px rgba(180,130,0,0.06);
+}
+.category-label{
+  font-size:11px;text-transform:uppercase;letter-spacing:2px;
+  color:var(--accent2);padding:12px 0 10px;
+  border-bottom:1px solid var(--border);
+  font-weight:500;
+}
+.menu-item{display:flex;align-items:center;padding:14px 0;border-bottom:1px solid var(--border);gap:12px;}
+.menu-item:last-of-type{border-bottom:none;}
+.type-dot{width:9px;height:9px;border-radius:50%;flex-shrink:0;border:2px solid;}
+.dot-veg{background:var(--veg);border-color:var(--veg);}
+.dot-nonveg{background:var(--nonveg);border-color:var(--nonveg);}
+.item-name{font-size:15px;font-weight:500;flex:1;color:var(--text);}
+.item-price{font-family:'Playfair Display',serif;font-size:17px;color:var(--accent);margin-right:8px;min-width:72px;text-align:right;font-weight:600;}
+.item-btns{display:flex;gap:6px;}
+
+/* ── EDIT ROW ── */
+.edit-row{flex-wrap:wrap;gap:8px;align-items:center;background:var(--accent-light);border-radius:8px;padding:12px;margin-bottom:2px;border:1px solid var(--border);}
+.edit-row input,.edit-row select{flex:1;min-width:100px;height:36px;padding:0 10px;background:var(--surface);border:1px solid var(--border-strong);border-radius:6px;color:var(--text);font-family:'DM Sans',sans-serif;font-size:13px;outline:none;}
+.edit-row input:focus,.edit-row select:focus{border-color:var(--accent);}
+.edit-row select option,.edit-row select optgroup{background:#fff;color:var(--text);}
+
+/* ── ORDERS ── */
+.section-label{font-size:11px;text-transform:uppercase;letter-spacing:2px;color:var(--muted);margin-bottom:12px;}
+.orders-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;}
+.order-card{background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--radius);padding:1.2rem;}
+.order-card.done{opacity:0.5;}
+.order-top{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:10px;}
+.order-name{font-size:16px;font-weight:500;}
+.order-time{font-size:11px;color:var(--muted);}
+.order-details{font-size:13px;color:var(--muted);margin-bottom:12px;}
+.order-footer{display:flex;justify-content:space-between;align-items:center;}
+.order-total{font-family:'Playfair Display',serif;font-size:18px;color:var(--accent);}
+.status-pill{padding:3px 10px;border-radius:20px;font-size:11px;font-weight:500;}
+.pill-new{background:rgba(184,134,11,0.12);color:var(--accent2);border:1px solid rgba(184,134,11,0.3);}
+.pill-done{background:rgba(46,125,82,0.12);color:var(--veg);border:1px solid rgba(46,125,82,0.3);}
+
+.sec-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:1rem;}
+.sec-title{font-family:'Playfair Display',serif;font-size:20px;color:var(--accent);}
+.empty{text-align:center;padding:3rem;color:var(--muted);font-size:14px;border:1px dashed var(--border-strong);border-radius:var(--radius);background:var(--surface);}
+.empty-icon{font-size:32px;margin-bottom:10px;}
+.locked-msg{text-align:center;padding:3rem;border:1px dashed rgba(184,134,11,0.3);border-radius:var(--radius);color:var(--muted);font-size:14px;background:var(--surface);}
+.locked-icon{font-size:40px;margin-bottom:14px;}
+.locked-msg strong{color:var(--accent);}
+
+/* ── MODALS ── */
+.modal-overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,0.55);z-index:200;align-items:center;justify-content:center;}
+.modal-overlay.open{display:flex;}
+.modal{background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--radius);padding:2rem;width:360px;box-shadow:0 8px 32px rgba(180,130,0,0.15);}
+.modal-title{font-family:'Playfair Display',serif;font-size:22px;margin-bottom:6px;color:var(--accent);}
+.modal-sub{font-size:13px;color:var(--muted);margin-bottom:1.5rem;}
+.modal label{font-size:13px;color:var(--muted);display:block;margin-bottom:6px;}
+.modal input{width:100%;height:44px;padding:0 14px;background:var(--surface2);border:1px solid var(--border-strong);border-radius:8px;color:var(--text);font-size:15px;font-family:'DM Sans',sans-serif;outline:none;margin-bottom:10px;letter-spacing:3px;}
+.modal input:focus{border-color:var(--accent);}
+.modal-btns{display:flex;gap:10px;margin-top:6px;}
+.modal-btns .btn{flex:1;height:44px;}
+.error-msg{font-size:12px;color:var(--danger);margin-bottom:10px;display:none;}
+
+/* ── ADD FORM ── */
+#add-form-card{background:var(--surface);border:1px solid rgba(184,134,11,0.3);border-radius:var(--radius);padding:1.5rem;margin-bottom:1.5rem;box-shadow:0 2px 12px rgba(180,130,0,0.08);}
+.form-input{width:100%;height:42px;padding:0 12px;background:var(--surface2);border:1px solid var(--border-strong);border-radius:8px;color:var(--text);font-family:'DM Sans',sans-serif;font-size:14px;outline:none;}
+.form-input:focus{border-color:var(--accent);}
+.form-label{font-size:12px;color:var(--muted);margin-bottom:6px;text-transform:uppercase;letter-spacing:1px;display:block;}
+
+/* ── TOAST ── */
+#live-toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%) translateY(16px);background:var(--accent);color:#fff;padding:10px 22px;border-radius:24px;font-size:13px;opacity:0;transition:all 0.28s;z-index:999;pointer-events:none;box-shadow:0 4px 16px rgba(184,134,11,0.4);}
+#live-toast.show{opacity:1;transform:translateX(-50%) translateY(0);}
+
+/* ── SETUP BANNER ── */
+#setup-banner{display:none;background:rgba(192,57,43,0.1);border:1px solid rgba(192,57,43,0.3);border-radius:var(--radius);padding:1.2rem 1.4rem;margin-bottom:1.5rem;font-size:13px;color:#7a1f1f;line-height:1.8;}
+#setup-banner strong{display:block;color:var(--danger);font-size:14px;margin-bottom:4px;}
+#setup-banner code{background:rgba(0,0,0,0.08);padding:1px 6px;border-radius:4px;font-size:12px;}
+#setup-banner a{color:var(--accent);}
+
+/* ── QTY CONTROLS ── */
+.qty-btn{width:48px;height:48px;border:1px solid var(--border-strong);background:var(--surface2);color:var(--text);font-size:24px;cursor:pointer;transition:background 0.15s;}
+.qty-btn:hover{background:var(--accent-light);}
+.qty-display{width:72px;height:48px;border-top:1px solid var(--border-strong);border-bottom:1px solid var(--border-strong);background:var(--surface);display:flex;align-items:center;justify-content:center;font-family:'Playfair Display',serif;font-size:26px;color:var(--accent);}
+
+@media(max-width:600px){
+  .stats{grid-template-columns:repeat(2,1fr);}
+  .orders-grid{grid-template-columns:1fr;}
+  header{padding:0 1rem;}
+  .container{padding:1.5rem 1rem;}
+  .logo .name{font-size:20px;}
+}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="logo">
+    <span class="name">Neralla's Kitchen</span>
+  </div>
+  <div class="header-right">
+    <div class="header-tabs">
+      <button class="header-tab active" onclick="switchTab('menu')">Menu</button>
+      <button class="header-tab" onclick="switchTab('orders')">
+        Orders
+        <span class="badge" id="order-badge" style="display:none;"></span>
+      </button>
+    </div>
+    <button class="owner-btn" id="owner-btn" onclick="handleOwnerBtn()">
+      <span id="owner-dot-wrap"></span>
+      <span id="owner-btn-text">Owner Login</span>
+    </button>
+  </div>
+</header>
+
+<div class="container">
+
+  <!-- MENU SECTION -->
+  <div id="menu-section" class="section active">
+
+    <div id="setup-banner">
+      <strong>⚠️ Firebase not yet configured — using demo data</strong>
+      Open this file, find <code>firebaseConfig</code>, and paste your Firebase values to enable live sync.<br>
+      <a href="https://console.firebase.google.com" target="_blank">→ Go to Firebase Console (free)</a>
+    </div>
+
+    <div class="stats">
+      <div class="stat"><div class="stat-val" id="s-total">0</div><div class="stat-label">Items</div></div>
+      <div class="stat"><div class="stat-val" id="s-veg">0</div><div class="stat-label">Veg</div></div>
+      <div class="stat"><div class="stat-val" id="s-nonveg">0</div><div class="stat-label">Non-Veg</div></div>
+      <div class="stat"><div class="stat-val" id="s-orders">0</div><div class="stat-label">Orders</div></div>
+    </div>
+
+    <div id="add-form" style="display:none;">
+      <div id="add-trigger" style="margin-bottom:1.5rem;">
+        <button class="btn btn-accent" onclick="openAddForm()" style="display:flex;align-items:center;gap:8px;height:44px;padding:0 20px;font-size:15px;">
+          <span style="font-size:20px;line-height:1;">+</span> Add New Item
+        </button>
+      </div>
+      <div id="add-form-card" style="display:none;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1.2rem;">
+          <div style="font-family:'Playfair Display',serif;font-size:18px;color:var(--accent);">New Menu Item</div>
+          <button onclick="closeAddForm()" style="background:none;border:none;color:var(--muted);font-size:20px;cursor:pointer;">✕</button>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px;">
+          <div>
+            <label class="form-label">Item Name</label>
+            <input id="n-name" class="form-input" placeholder="e.g. Crispy Chicken Burger"/>
+          </div>
+          <div>
+            <label class="form-label">Price (₹)</label>
+            <input id="n-price" class="form-input" placeholder="e.g. 150" type="number"/>
+          </div>
+          <div>
+            <label class="form-label">Type</label>
+            <select id="n-type" class="form-input">
+              <option value="veg">🟢 Vegetarian</option>
+              <option value="nonveg">🔴 Non-Vegetarian</option>
+            </select>
+          </div>
+          <div>
+            <label class="form-label">Category</label>
+            <select id="n-cat" class="form-input">
+              <optgroup label="── Veg Categories ──">
+                <option>Veg Burgers</option>
+                <option>Veg Side Kicks</option>
+                <option>Neralla's Treats</option>
+                <option>Garlic Bread</option>
+                <option>Desserts</option>
+                <option>Milkshake</option>
+                <option>Thick Shake</option>
+              </optgroup>
+              <optgroup label="── Non-Veg Categories ──">
+                <option>Non-Veg Burgers</option>
+                <option>Non-Veg Side Kicks</option>
+                <option>Wraps</option>
+                <option>Sandwich</option>
+                <option>Chicken Bucket</option>
+              </optgroup>
+            </select>
+          </div>
+        </div>
+        <div id="add-form-error" style="display:none;font-size:13px;color:var(--danger);margin-bottom:10px;"></div>
+        <div style="display:flex;gap:10px;justify-content:flex-end;">
+          <button class="btn" onclick="closeAddForm()">Cancel</button>
+          <button class="btn btn-accent" onclick="addItem()" style="padding:0 24px;">💾 Save Item</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="menu-list"><div class="empty"><div class="empty-icon">⏳</div>Loading menu…</div></div>
+  </div>
+
+  <!-- ORDERS SECTION -->
+  <div id="orders-section" class="section">
+    <div id="orders-locked" style="display:none;" class="locked-msg">
+      <div class="locked-icon">🔒</div>
+      <div>Orders are only visible to the <strong>Owner</strong></div>
+      <button class="btn btn-accent btn-sm" style="margin-top:16px;" onclick="openLoginModal()">Login as Owner</button>
+    </div>
+    <div id="orders-content" style="display:none;">
+      <div class="sec-header">
+        <div class="sec-title">Incoming Orders</div>
+        <button class="btn btn-sm" onclick="clearDone()">Clear Completed</button>
+      </div>
+      <div id="orders-list"></div>
+    </div>
+  </div>
+
+</div>
+
+<!-- LOGIN MODAL -->
+<div class="modal-overlay" id="login-modal">
+  <div class="modal">
+    <div class="modal-title">Owner Login 🔑</div>
+    <div class="modal-sub">Enter password to access owner features</div>
+    <label>Password</label>
+    <input type="password" id="pw-input" placeholder="••••••••"/>
+    <div class="error-msg" id="pw-error">❌ Wrong password. Try again.</div>
+    <div class="modal-btns">
+      <button class="btn" onclick="closeLoginModal()">Cancel</button>
+      <button class="btn btn-accent" onclick="tryLogin()">Login</button>
+    </div>
+  </div>
+</div>
+
+<!-- TABLE NUMBER MODAL -->
+<div class="modal-overlay" id="table-modal">
+  <div class="modal">
+    <div class="modal-title">Your Table 🪑</div>
+    <div class="modal-sub">Enter your table number to start ordering</div>
+    <label>Table Number</label>
+    <input type="text" id="table-input" placeholder="e.g. 5" style="letter-spacing:normal;text-align:center;font-size:22px;font-family:'Playfair Display',serif;"/>
+    <div class="error-msg" id="table-error" style="display:none;">⚠️ Please enter a table number.</div>
+    <div class="modal-btns">
+      <button class="btn" onclick="closeTableModal()">Cancel</button>
+      <button class="btn btn-accent" onclick="confirmTable()">Continue →</button>
+    </div>
+  </div>
+</div>
+
+<!-- CART MODAL -->
+<div class="modal-overlay" id="cart-modal">
+  <div class="modal" style="width:420px;max-width:96vw;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+      <div class="modal-title" id="cart-item-name" style="font-size:18px;"></div>
+      <button onclick="closeCartModal()" style="background:none;border:none;color:var(--muted);font-size:20px;cursor:pointer;padding:0 4px;">✕</button>
+    </div>
+    <div class="modal-sub" id="cart-item-price"></div>
+
+    <!-- Qty for current item -->
+    <label style="display:block;text-align:center;margin-bottom:10px;font-size:13px;color:var(--muted);">Quantity</label>
+    <div style="display:flex;align-items:center;justify-content:center;margin-bottom:8px;">
+      <button onclick="changeCartQty(-1)" class="qty-btn" style="border-radius:10px 0 0 10px;">−</button>
+      <div id="cart-qty-display" class="qty-display">1</div>
+      <button onclick="changeCartQty(1)"  class="qty-btn" style="border-radius:0 10px 10px 0;">+</button>
+    </div>
+    <div id="cart-item-total" style="text-align:center;font-size:13px;color:var(--muted);margin-bottom:12px;"></div>
+    <button class="btn btn-accent" onclick="addToCart()" style="width:100%;margin-bottom:16px;height:40px;">＋ Add to Cart</button>
+
+    <!-- Cart summary -->
+    <div style="font-size:11px;text-transform:uppercase;letter-spacing:2px;color:var(--muted);margin-bottom:8px;">Your Cart</div>
+    <div id="cart-summary" style="max-height:220px;overflow-y:auto;margin-bottom:14px;"></div>
+
+    <div class="modal-btns">
+      <button class="btn" onclick="closeCartModal()">Cancel</button>
+      <button class="btn btn-accent" id="cart-place-btn" onclick="placeCartOrder()" style="flex:2;">🛒 Place Order</button>
+    </div>
+  </div>
+</div>
+
+<div id="live-toast"></div>
+</body>
+</html>
